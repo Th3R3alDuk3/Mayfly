@@ -110,6 +110,10 @@ Besides its package indexes and the model API, a microVM reaches what
 Names carry HTTP and HTTPS only. `github.com` needs `*.github.com` and
 `*.githubusercontent.com` too, or clones and raw downloads fail.
 
+The server checks the certificate of every HTTPS host a microVM reaches. For
+hosts with an own CA, mount a PEM bundle with every CA to trust into the server
+and set `SSL_CERT_FILE` to it.
+
 ### Model endpoint
 
 The model API goes into `.env`, and its key too, since everyone with a session
@@ -138,20 +142,16 @@ as Nexus, or to send everything through a proxy:
 | `SANDBOX_INDEX_URL` | Index for `pip` and `uv` |
 | `SANDBOX_NPM_REGISTRY` | Registry for `npm` |
 | `SANDBOX_PROXY` | `IP:port` of an HTTP proxy for all traffic |
+| `SSL_CERT_FILE` | CA bundle in the server, if the index uses an own CA |
 
 > [!WARNING]
 > Code in the sandbox can reach the indexes too, so they must not accept
 > anonymous uploads.
 
-A proxy receives all `SANDBOX_ALLOW` targets and the indexes as CONNECT by IP
-address and has to allow those addresses and ports; without it nothing leaves.
-Names must still resolve on the server, `host.microsandbox.internal` stays
+A proxy receives every target as CONNECT by IP address and has to allow those
+addresses and ports. Names must still resolve on the server, `host.microsandbox.internal` stays
 direct, and image pulls bypass the proxy. Sandboxes then use IPv4 only. The
 address must be reachable from the server, which in Docker is not `127.0.0.1`.
-
-The server checks the certificate of every HTTPS host a microVM reaches. For an
-index or another host with an own CA, mount a PEM bundle with every CA to trust
-into the server and set `SSL_CERT_FILE` to it. Plain-HTTP indexes need nothing.
 
 Build the sandbox image against the same indexes; these arguments affect the
 build only. Behind a proxy, add `--build-arg HTTPS_PROXY=http://<ip>:<port>`.
@@ -178,21 +178,21 @@ as the sandbox's `FROM` image, including `trixie-updates` and `trixie-security`.
 | `POST /sessions` | The same for scripts |
 | `create_mayfly_session` | The same as an MCP tool |
 
-All return `url` and `password`. When all `MAX_CONCURRENT_SANDBOXES` slots are
-taken, a new session gets a 503.
+All return `url` and `password`, or a 503 while all `MAX_CONCURRENT_SANDBOXES`
+slots are taken.
 
 A link works once. Its first visitor gets a cookie that is the only way into the
-session, so the link and the password are worthless to anyone else. The owner
-can reopen the link from the same browser. Open it soon: a session nobody
-connects to ends after `SANDBOX_IDLE_TIMEOUT`, and something that fetches links
-ahead of the user, such as a chat preview, would claim it.
+session, so the link and the password are worthless to anyone else; the owner
+can reopen the link from the same browser. Open it soon, as anything that
+fetches links ahead of the user, such as a chat preview, would claim it.
 
-A browser holds one session at a time: opening another link replaces its cookie,
-and the earlier session idles out. Without that cookie, every `GET /` starts a
-new session, so a reload takes another slot until the unused one idles out.
+A browser holds one session at a time: opening another link replaces its cookie.
+Without that cookie, every `GET /` starts a new session, so a reload takes
+another slot.
 
 A session ends `SANDBOX_IDLE_TIMEOUT` seconds after its last browser connection,
-after `SANDBOX_MAX_DURATION` at the latest, or with the server.
+or after it started if none ever connects, after `SANDBOX_MAX_DURATION` at the
+latest, or with the server.
 
 ## 🔒 Security & limits
 
