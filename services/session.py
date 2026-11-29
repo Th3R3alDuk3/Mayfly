@@ -9,10 +9,9 @@ from fastmcp import FastMCP
 from fastmcp.utilities.logging import get_logger
 from httpx2 import AsyncClient
 
-from config import get_settings
+from config import settings
 from services.sandbox import boot_sandbox, remove_leftovers
 
-_settings = get_settings()
 logger = get_logger(__name__)
 
 
@@ -30,9 +29,8 @@ class Session:
     # One-time; gone once a browser owns the session.
     link: str | None
     password: str
-    # Runs the image command; done once OpenChamber or the sandbox is gone.
+    # Done once OpenChamber or the sandbox is gone.
     service: Task[None]
-    # Sends proxied requests into the sandbox.
     client: AsyncClient
     # Holds the slot and the sandbox until closed.
     stack: AsyncExitStack
@@ -42,7 +40,7 @@ class Session:
 
 
 _sessions: dict[str, Session] = {}
-_slots = Semaphore(_settings.max_concurrent_sandboxes)
+_slots = Semaphore(settings.max_concurrent_sandboxes)
 
 
 async def open_session() -> Session:
@@ -96,7 +94,7 @@ def session_url(
     session: Session,
 ) -> str:
 
-    return f"{_settings.public_url.rstrip('/')}/s/{session.link}"
+    return f"{settings.public_url.rstrip('/')}/s/{session.link}"
 
 
 def connect_session(
@@ -138,7 +136,7 @@ async def _reap_sessions() -> None:
         now = monotonic()
         for token, session in list(_sessions.items()):
             idle = session.connections == 0 \
-                and now - session.idle_since > _settings.sandbox_idle_timeout
+                and now - session.idle_since > settings.sandbox_idle_timeout
             if idle or session.service.done():
                 logger.info("session %s: %s", session.name, "idle" if idle else "died")
                 await close_session(token)

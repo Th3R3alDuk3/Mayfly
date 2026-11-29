@@ -3,12 +3,11 @@ FROM node:26-trixie-slim AS node
 FROM ghcr.io/astral-sh/uv:python3.14-trixie-slim
 
 # Build only; sessions take their indexes from the server's .env.
-ARG PIP_INDEX_URL
-ARG PIP_TRUSTED_HOST
+ARG UV_DEFAULT_INDEX
+ARG UV_INSECURE_HOST
 ARG NPM_CONFIG_REGISTRY
 ARG NPM_CONFIG_STRICT_SSL
-ARG OPENCODE_VERSION=2.2.3
-ARG OPENCHAMBER_VERSION=2.5.3
+ARG OPENCHAMBER_VERSION=2.8.1
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     NPM_CONFIG_UPDATE_NOTIFIER=false
@@ -26,18 +25,13 @@ COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
-# Scripts off: nothing comes from GitHub. The launcher keeps one 250 MB binary.
-RUN npm install --ignore-scripts -g \
-        @opencode/cli@${OPENCODE_VERSION} \
-        @openchamber/web@${OPENCHAMBER_VERSION} \
-    && cd /usr/local/lib/node_modules/@opencode/cli \
-    && node postinstall.mjs \
-    && rm -rf node_modules \
+# Scripts off: nothing comes from GitHub. OpenCode is bundled.
+RUN npm install --ignore-scripts -g @openchamber/web@${OPENCHAMBER_VERSION} \
     && npm cache clean --force
 
 # Hides what needs the internet and leaves providers to the OpenCode config.
 RUN mkdir /etc/openchamber \
-    && echo '{"enterpriseMode": true, "allowNetworkAccess": true, "hideBuiltinSkillCatalogs": true, "opencodeBinary": "/usr/local/bin/opencode"}' \
+    && echo '{"enterpriseMode": true, "allowNetworkAccess": true, "hideBuiltinSkillCatalogs": true}' \
         > /etc/openchamber/policy.json
 
 RUN useradd -u 1000 -m -s /bin/bash user \
@@ -49,22 +43,27 @@ ENV PATH=/opt/venv/bin:${PATH} \
     UV_TOOL_BIN_DIR=/opt/venv/bin
 
 RUN python -m venv /opt/venv \
-    && pip install --no-cache-dir \
-        httpx pytest ruff \
-        matplotlib numpy pandas pillow \
-        openpyxl pypdf python-docx \
-        beautifulsoup4 jinja2 lxml pyyaml tqdm
+    && uv pip install --no-cache --compile-bytecode \
+        # testing & linting
+        pytest ruff \
+        # data, plotting & images
+        numpy pandas matplotlib pillow \
+        # office / document formats
+        openpyxl python-docx pypdf \
+        # parsing
+        beautifulsoup4 lxml pyyaml \
+        # misc
+        httpx jinja2 tqdm
 
 # Warm matplotlib's font cache.
 RUN python -c "import matplotlib.pyplot"
 
-# Created here because builders without BuildKit make WORKDIR owned by root.
+# Without BuildKit, WORKDIR would create them as root.
 RUN mkdir -p ~/workspace ~/.config/openchamber
 
 WORKDIR /home/user/workspace
 
-ENV OPENCODE_DISABLE_AUTOUPDATE=1 \
-    OPENCODE_DISABLE_MODELS_FETCH=1 \
+ENV OPENCODE_DISABLE_MODELS_FETCH=1 \
     OPENCHAMBER_HOST=0.0.0.0 \
     DO_NOT_TRACK=1 \
     OTEL_SDK_DISABLED=true

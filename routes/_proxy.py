@@ -13,15 +13,15 @@ from starlette.types import Scope
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 from wsproto.events import BytesMessage, TextMessage
 
-from config import get_settings
+from config import settings
 
 logger = get_logger(__name__)
 
 SESSION_COOKIE = "mayfly_session"
 
-_PUBLIC_URL = urlsplit(get_settings().public_url)
+_PUBLIC_URL = urlsplit(settings.public_url)
 _WS_MAX_MESSAGE_BYTES = 2**26
-# The page has hardcoded calls, such as to models.dev, and no setting to stop them.
+# Keeps the page's hardcoded calls, such as to models.dev, in the browser.
 _CSP = b"default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:"
 
 _NOT_FORWARDED = frozenset({
@@ -34,7 +34,6 @@ _NOT_FORWARDED = frozenset({
     "transfer-encoding",
     "upgrade",
     "host",
-    "content-length",
 })
 
 
@@ -57,7 +56,7 @@ def _proxy_headers(
         key: value for key, value in headers.items()
         if key not in _NOT_FORWARDED and not key.startswith("sec-websocket-")
     }
-    # Code in the sandbox must not learn what grants access to it.
+    # The sandbox never sees the owner cookie.
     forwarded["cookie"] = "; ".join(
         cookie for cookie in headers.get("cookie", "").split("; ")
         if not cookie.startswith(f"{SESSION_COOKIE}=")
@@ -80,6 +79,7 @@ async def proxy_http(
             client.build_request(
                 method=request.method,
                 url=client.base_url.copy_with(raw_path=_target(request.scope)),
+                # Keeps Content-Length: OpenChamber hangs after a chunked 413.
                 headers=_proxy_headers(request.headers),
                 content=request.stream(),
             ),
@@ -99,7 +99,7 @@ async def proxy_http(
         finally:
             done()
 
-    # A sandbox destroyed mid-stream (lifetime, crash) ends the body; that is no error.
+    # A sandbox destroyed mid-stream just ends the body.
     async def body() -> AsyncGenerator[bytes]:
         with suppress(RequestError):
             async for chunk in upstream.aiter_raw():
@@ -110,11 +110,12 @@ async def proxy_http(
         status_code=upstream.status_code,
         background=BackgroundTask(close),
     )
-    # Raw keeps repeated Set-Cookie apart; none may replace the owner's cookie.
+    # Raw keeps Set-Cookies apart; no length, as the body may end early.
     response.raw_headers = [
         (key, value) for key, value in upstream.headers.raw
         if key.decode().lower() not in _NOT_FORWARDED
-        and value.partition(b"=")[0].strip().decode() != SESSION_COOKIE
+        and key.lower() != b"content-length"
+        and value.partition(b"=")[0].strip() != SESSION_COOKIE.encode()
     ]
     response.raw_headers.append((b"content-security-policy", _CSP))
 

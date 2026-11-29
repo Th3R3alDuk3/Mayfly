@@ -2,36 +2,35 @@
   "$schema": "https://opencode.ai/config.json",
   "instructions": ["/etc/opencode/AGENTS.md"],
   "providers": {
-    "local": {
+    "mayfly": {
+      "name": "OpenRouter",
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
-        "baseURL": "http://host.microsandbox.internal:8080/v1",
-        "apiKey": "changeme",
-        "timeout": false,
-        "headerTimeout": false,
-        "chunkTimeout": false
+        "baseURL": "{env:MODEL_BASE_URL}",
+        "apiKey": "{env:MODEL_API_KEY}"
       },
       "models": {
-        "Deepseek-v4.1-Flash:552b": {
+        "deepseek/deepseek-v4.1-flash": {
           "capabilities": {
             "tools": true,
             "input": ["text", "image"],
             "output": ["text"]
           },
-          "limit": {"context": 65536, "output": 32768}
+          "limit": {"context": 1048576, "output": 393216}
         }
       }
     }
   },
-  "model": "local/Deepseek-v4.1-Flash:552b",
+  "model": "mayfly/deepseek/deepseek-v4.1-flash",
   "policies": [
     {"action": "provider.use", "resource": "*", "effect": "deny"},
-    {"action": "provider.use", "resource": "local", "effect": "allow"}
+    {"action": "provider.use", "resource": "mayfly", "effect": "allow"}
   ],
   "permissions": [
     {"action": "webfetch", "resource": "*", "effect": "deny"},
     {"action": "websearch", "resource": "*", "effect": "deny"},
-    {"action": "experimental_image_generate", "resource": "*", "effect": "deny"},
+    {"action": "generate_image", "resource": "*", "effect": "deny"},
+    {"action": "generate_video", "resource": "*", "effect": "deny"},
     {"action": "external_directory", "resource": "*", "effect": "deny"}
   ]
 }

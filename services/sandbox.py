@@ -9,6 +9,7 @@ from fastmcp.utilities.logging import get_logger
 from httpx2 import AsyncClient, HTTPError, Timeout
 from microsandbox import (
     Action,
+    DestGroup,
     Destination,
     Direction,
     ExecEventType,
@@ -21,20 +22,20 @@ from microsandbox import (
     Protocol,
     Rule,
     Sandbox,
-    ScopedVerifyUpstream,
+    Secret,
+    SecretSubstitution,
     SecurityProfile,
     TlsConfig,
     Volume,
 )
 from microsandbox.types import DnsConfig
 
-from config import get_settings
+from config import settings
 
-_settings = get_settings()
 logger = get_logger(__name__)
 
 _SANDBOX_PORT = 4096
-# Mounted read-only into every sandbox; OpenCode reads it as its system config.
+# OpenCode's system config, read-only in every sandbox.
 _SANDBOX_DIR = "./sandbox"
 _SANDBOX_MOUNT = "/etc/opencode"
 
@@ -42,16 +43,32 @@ _LABELS = {"mayfly": "sandbox"}
 _READY_TIMEOUT_SECONDS = 90.0
 _READY_POLL_SECONDS = 0.5
 
+# Sessions see a placeholder; only credential headers to the host get the key.
+_SECRETS = (
+    Secret.env(
+        "MODEL_API_KEY",
+        value=settings.sandbox_model_key,
+        allow=[urlsplit(settings.sandbox_model_url).hostname or ""],
+        substitution=SecretSubstitution(
+            header_fields=("authorization", "x-api-key", "api-key", "x-goog-api-key"),
+        ),
+    ),
+) if settings.sandbox_model_key else ()
+
 
 @cache
 def _network() -> Network:
 
     entries = [
-        *_settings.sandbox_allow.replace(",", " ").split(),
-        _settings.sandbox_index_url,
-        _settings.sandbox_npm_registry,
-        "files.pythonhosted.org",
+        *settings.sandbox_allow.replace(",", " ").split(),
+        settings.sandbox_model_url,
+        settings.sandbox_index_url,
+        settings.sandbox_npm_registry,
     ]
+
+    # PyPI serves its files from a second host.
+    if urlsplit(settings.sandbox_index_url).hostname == "pypi.org":
+        entries.append("files.pythonhosted.org")
 
     rules: list[Rule] = []
     # A port is either intercepted or plain, so the scheme decides per entry.
@@ -69,7 +86,7 @@ def _network() -> Network:
             destination = Destination.domain_suffix(host[2:])
         # A domain rule for the alias does not reach the host.
         elif host == "host.microsandbox.internal":
-            destination = "host"
+            destination = Destination.group(DestGroup.HOST)
         else:
             destination = host
 
@@ -91,12 +108,8 @@ def _network() -> Network:
             intercepted_ports=tuple(sorted(tls_ports)),
             # QUIC would pass by name without interception.
             block_quic=True,
-            scoped_verify_upstream=(
-                (ScopedVerifyUpstream(_settings.sandbox_insecure_host, False),)
-                if _settings.sandbox_insecure_host else ()
-            ),
         ),
-        # Unknown names already fail at DNS; this covers other ports and IP literals.
+        # Readable denials for blocked ports and IPs; unknown names fail at DNS.
         http=HttpConfig(network_deny_message=(
             f"Blocked by the sandbox network policy; allowed: {', '.join(entries)}.")),
     )
@@ -115,28 +128,32 @@ async def boot_sandbox(
     try:
         sandbox = await Sandbox.create(
             name,
-            image=_settings.sandbox_image,
-            memory=_settings.sandbox_memory,
-            cpus=_settings.sandbox_cpus,
+            image=settings.sandbox_image,
+            memory=settings.sandbox_memory,
+            cpus=settings.sandbox_cpus,
             security=SecurityProfile.RESTRICTED,
-            max_duration=_settings.sandbox_max_duration,
+            nested_virt=False,
+            max_duration=settings.sandbox_max_duration,
             ephemeral=True,
             labels=_LABELS,
             env={
                 "OPENCHAMBER_UI_PASSWORD": password,
                 "OPENCHAMBER_FS_UPLOAD_MAX_BYTES": str(
-                    _settings.sandbox_upload_max_bytes),
-                "PIP_INDEX_URL": _settings.sandbox_index_url,
-                "PIP_TRUSTED_HOST": _settings.sandbox_insecure_host,
-                "UV_DEFAULT_INDEX": _settings.sandbox_index_url,
-                "NPM_CONFIG_REGISTRY": _settings.sandbox_npm_registry,
+                    settings.sandbox_upload_max_bytes),
+                "MODEL_BASE_URL": settings.sandbox_model_url,
+                "PIP_INDEX_URL": settings.sandbox_index_url,
+                # pip refuses plain HTTP otherwise.
+                "PIP_TRUSTED_HOST": urlsplit(settings.sandbox_index_url).hostname or "",
+                "UV_DEFAULT_INDEX": settings.sandbox_index_url,
+                "NPM_CONFIG_REGISTRY": settings.sandbox_npm_registry,
             },
             volumes={_SANDBOX_MOUNT: Volume.bind(_SANDBOX_DIR, readonly=True)},
             ports=[PortBinding.tcp(port, _SANDBOX_PORT)],
             network=_network(),
-            proxy=(  # pyright: ignore[reportCallIssue]
-                OutboundProxy.http_connect(_settings.sandbox_proxy)
-                if _settings.sandbox_proxy else None
+            secrets=_SECRETS,
+            proxy=(
+                OutboundProxy.http_connect(settings.sandbox_proxy)
+                if settings.sandbox_proxy else None
             ),
         )
     except Exception:
@@ -145,7 +162,7 @@ async def boot_sandbox(
             await (await Sandbox.get(name)).destroy(force=True)
         raise
 
-    # Create does not run the image command, and unread output queues without bound.
+    # Create skips the image command; unread output would pile up.
     async def drain(handle: ExecHandle) -> None:
         async for event in handle:
             if event.event_type == ExecEventType.STDERR:
@@ -154,7 +171,7 @@ async def boot_sandbox(
             elif event.code is not None:
                 logger.warning("sandbox %s: service exited with %d", name, event.code)
 
-    # Exiting destroys the sandbox, also after its hard lifetime already removed it.
+    # Exiting destroys the sandbox, even one past its lifetime.
     async with sandbox, AsyncClient(
         base_url=f"http://127.0.0.1:{port}",
         timeout=Timeout(None, connect=5),
@@ -163,7 +180,7 @@ async def boot_sandbox(
     ) as client:
 
         # Intercepted HTTPS cannot fall back once a proxy refuses an IPv6 target.
-        if _settings.sandbox_proxy:
+        if settings.sandbox_proxy:
             await sandbox.exec(
                 "sh",
                 ["-c", "echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6"],

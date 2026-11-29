@@ -1,7 +1,7 @@
 name: Sandbox image
 
 # Rebuilt only when its Dockerfile changes, on demand, and monthly for base
-# image and package updates; OpenCode and OpenChamber are pinned in it.
+# image and package updates; OpenChamber is pinned in it.
 on:
   push:
     branches: [main]
@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write        # push to ghcr.io
+      packages: write
 
     steps:
       - name: Checkout

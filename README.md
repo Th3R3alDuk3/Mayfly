@@ -1,10 +1,13 @@
-<img src="logo.png" alt="Mayfly" width="120" align="right"/>
+<div align="center">
+  <img src="logo.png" alt="Mayfly logo" width="200">
 
 # Mayfly
 
 [![App image](https://github.com/Th3R3alDuk3/Mayfly/actions/workflows/app.yml/badge.svg)](https://github.com/Th3R3alDuk3/Mayfly/actions/workflows/app.yml)
 [![Python](https://img.shields.io/badge/python-3.14%2B-blue)](pyproject.toml)
 [![License](https://img.shields.io/github/license/Th3R3alDuk3/Mayfly)](LICENSE)
+
+</div>
 
 > Disposable OpenChamber coding sessions in microVMs.
 
@@ -24,8 +27,8 @@
 Requires a Linux host with **KVM** and Docker.
 
 1. Build the images. [Dockerfile.sandbox](docker/Dockerfile.sandbox) pins
-   OpenCode and OpenChamber; `OPENCODE_VERSION` and `OPENCHAMBER_VERSION` are
-   build arguments. It also lists the tools and Python libraries every session
+   OpenChamber, which brings its own OpenCode, in the `OPENCHAMBER_VERSION`
+   build argument. It also lists the tools and Python libraries every session
    starts with.
 
    ```bash
@@ -34,7 +37,8 @@ Requires a Linux host with **KVM** and Docker.
    ```
 
 2. Create the configuration, then set `PUBLIC_URL` to exactly what the browser
-   shows and put the model provider into `sandbox/opencode.json`.
+   shows, put the model into `sandbox/opencode.json` and its endpoint and key
+   into `.env` (see [Model endpoint](#model-endpoint)).
 
    ```bash
    cp .env.example .env
@@ -45,16 +49,16 @@ Requires a Linux host with **KVM** and Docker.
    images across restarts.
 
    ```bash
-   docker run -d -p 127.0.0.1:8123:8123 \
+   docker run -d -p 127.0.0.1:8123:8000 \
+     --name mayfly \
      --restart unless-stopped \
      --device /dev/kvm \
      -v mayfly-data:/root/.microsandbox \
      -v "$PWD/sandbox:/app/sandbox:ro" \
      --env-file .env \
-     --name mayfly \
      mayfly
    docker save mayfly-sandbox \
-     | docker exec -i mayfly uv run --no-sync msb load
+     | docker exec -i mayfly msb load
    ```
 
 4. Open `PUBLIC_URL` for a session, or connect an MCP client to
@@ -73,8 +77,16 @@ Pull the sandbox image beforehand, as a pull on the first session can outlast
 the client's timeout. `--force` fetches updates.
 
 ```bash
-docker exec mayfly uv run --no-sync msb pull \
+docker exec mayfly msb pull \
   ghcr.io/th3r3alduk3/mayfly-sandbox:latest
+```
+
+Every pull or load of a new version leaves the old one in the volume. Remove
+all images except `SANDBOX_IMAGE` afterwards:
+
+```bash
+docker exec mayfly sh -c 'echo "$SANDBOX_IMAGE" > /tmp/keep \
+  && msb image prune --yes --exclude-from /tmp/keep'
 ```
 
 `SANDBOX_IMAGE` accepts any OCI reference. Registry credentials, plain-HTTP
@@ -83,8 +95,8 @@ registries and custom CAs go into `~/.microsandbox/config.json` in the
 
 ### Network access
 
-Besides its package indexes, a microVM reaches what `SANDBOX_ALLOW` lists. Keep
-the model endpoint in it.
+Besides its package indexes and the model API, a microVM reaches what
+`SANDBOX_ALLOW` lists.
 
 | Entry | Means |
 |---|---|
@@ -98,6 +110,24 @@ the model endpoint in it.
 Names carry HTTP and HTTPS only. `github.com` needs `*.github.com` and
 `*.githubusercontent.com` too, or clones and raw downloads fail.
 
+### Model endpoint
+
+The model API goes into `.env`, and its key too, since everyone with a session
+can read `sandbox/opencode.json`:
+
+```bash
+SANDBOX_MODEL_URL=https://openrouter.ai/api/v1
+SANDBOX_MODEL_KEY=sk-or-...
+```
+
+`sandbox/opencode.json` refers to both with `"baseURL": "{env:MODEL_BASE_URL}"`
+and `"apiKey": "{env:MODEL_API_KEY}"`. A microVM reaches the URL without listing
+it in `SANDBOX_ALLOW` and only sees a placeholder for the key. The server
+inserts the key into HTTPS requests to that host, in the `Authorization`,
+`x-api-key`, `api-key` or `x-goog-api-key` header, and blocks the placeholder
+everywhere else. A plain-HTTP endpoint, such as vLLM in the LAN, works without
+a key.
+
 ### Own package index
 
 Sessions install from public indexes by default. For an index in the LAN such
@@ -107,7 +137,6 @@ as Nexus, or to send everything through a proxy:
 |---|---|
 | `SANDBOX_INDEX_URL` | Index for `pip` and `uv` |
 | `SANDBOX_NPM_REGISTRY` | Registry for `npm` |
-| `SANDBOX_INSECURE_HOST` | Host name, if an index uses an own certificate or plain HTTP |
 | `SANDBOX_PROXY` | `IP:port` of an HTTP proxy for all traffic |
 
 > [!WARNING]
@@ -120,13 +149,17 @@ Names must still resolve on the server, `host.microsandbox.internal` stays
 direct, and image pulls bypass the proxy. Sandboxes then use IPv4 only. The
 address must be reachable from the server, which in Docker is not `127.0.0.1`.
 
+The server checks the certificate of every HTTPS host a microVM reaches. For an
+index or another host with an own CA, mount a PEM bundle with every CA to trust
+into the server and set `SSL_CERT_FILE` to it. Plain-HTTP indexes need nothing.
+
 Build the sandbox image against the same indexes; these arguments affect the
 build only. Behind a proxy, add `--build-arg HTTPS_PROXY=http://<ip>:<port>`.
 
 ```bash
 docker build -f docker/Dockerfile.sandbox \
-  --build-arg PIP_INDEX_URL=https://nexus.example.com/repository/pypi/simple \
-  --build-arg PIP_TRUSTED_HOST=nexus.example.com \
+  --build-arg UV_DEFAULT_INDEX=https://nexus.example.com/repository/pypi/simple \
+  --build-arg UV_INSECURE_HOST=nexus.example.com \
   --build-arg NPM_CONFIG_REGISTRY=https://nexus.example.com/repository/npm/ \
   --build-arg NPM_CONFIG_STRICT_SSL=false \
   -t mayfly-sandbox .
@@ -173,9 +206,11 @@ after `SANDBOX_MAX_DURATION` at the latest, or with the server.
 - **Isolation:** every session boots its own microVM with its own Linux kernel
   (KVM via libkrun), the restricted in-guest security profile and fixed RAM/vCPU
   caps. Plan for up to `MAX_CONCURRENT_SANDBOXES` × `SANDBOX_MEMORY` of RAM.
-- **Network:** a microVM's policy allows the indexes, `files.pythonhosted.org`
-  and `SANDBOX_ALLOW`, and denies everything else, name resolution included.
-  HTTPS is intercepted, so an allowed host cannot be asked for another site.
+- **Network:** a microVM's policy allows the indexes, for PyPI also
+  `files.pythonhosted.org`, the model API and `SANDBOX_ALLOW`, and denies
+  everything else, name resolution included. HTTPS is intercepted, so an
+  allowed host cannot be asked for another site, and its certificate is checked
+  on the server.
 - **Disk:** a microVM can write 4 GiB to its own disk (microsandbox default),
   workspace and packages included; it is removed when the session ends.
 - **Files:** the browser uploads only `SANDBOX_UPLOAD_EXTENSIONS`, up to
@@ -185,12 +220,14 @@ after `SANDBOX_MAX_DURATION` at the latest, or with the server.
   would need the internet are off. A content security policy keeps the page on
   this server, so its hardcoded calls to `models.dev` stay in the browser.
 - **Agent:** [sandbox/opencode.example.json](sandbox/opencode.example.json) denies
-  web and image tools and paths outside the workspace; its `policies` lock the
-  provider. `sandbox/` is OpenCode's system config, so a repository cannot
-  override it.
+  web, image and video tools and paths outside the workspace; its `policies`
+  lock the provider. `sandbox/` is OpenCode's system config, so a repository
+  cannot override it.
+- **API key:** sessions only see a placeholder for `SANDBOX_MODEL_KEY`, and the
+  key only reaches the host of `SANDBOX_MODEL_URL` over HTTPS.
 - **Telemetry:** off everywhere. OpenChamber's update check points at a dead
-  address and reports nothing, OpenCode's auto-update and model fetch are off,
-  and `DO_NOT_TRACK` and `OTEL_SDK_DISABLED` are set in the image.
+  address and reports nothing, OpenCode's model fetch is off, and
+  `DO_NOT_TRACK` and `OTEL_SDK_DISABLED` are set in the image.
 - **Errors:** responses and tool errors never carry exception text, and logs
   carry no session secrets.
 

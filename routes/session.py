@@ -6,7 +6,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket
 
-from config import get_settings
+from config import settings
 from models.session import SessionLink
 from routes._proxy import SESSION_COOKIE, proxy_http, proxy_websocket
 from services.session import (
@@ -20,13 +20,11 @@ from services.session import (
     session_url,
 )
 
-_settings = get_settings()
-
 _UPLOAD_PATH = "api/fs/upload"
-# OpenChamber caps the size but not the type, so the extensions are filtered here.
+# OpenChamber caps the size, not the type.
 _UPLOAD_EXTENSIONS = frozenset(
     f".{extension.strip().lstrip('.').lower()}"
-    for extension in _settings.sandbox_upload_extensions.split(",")
+    for extension in settings.sandbox_upload_extensions.split(",")
     if extension.strip()
 )
 
@@ -107,7 +105,7 @@ async def enter_session(
         path="/",
         httponly=True,
         samesite="lax",
-        secure=_settings.public_url.startswith("https://"),
+        secure=settings.public_url.startswith("https://"),
     )
 
     return response
@@ -149,7 +147,7 @@ async def catch_all_websocket(
         disconnect_session(session)
 
 
-# Last: the catch-all routes proxy everything else into the sandbox.
+# Catch-alls last.
 ROUTES = (
     Route("/", browser_session),
     Route("/sessions", create_session, methods=["POST"]),
@@ -157,7 +155,7 @@ ROUTES = (
     Route(
         "/{path:path}",
         catch_all,
-        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     ),
     WebSocketRoute("/{path:path}", catch_all_websocket),
 )
